@@ -220,6 +220,24 @@ class _DefinitionsRemapping:
         return schema
 
 
+# Raw core-schema constraint names that may surface in ``pydantic_js_updates``
+# when a numeric constraint is applied to a wrapped (e.g. ``BeforeValidator``)
+# schema, mapped to their JSON Schema equivalents. ``None`` means "drop": the
+# Decimal-only ``max_digits``/``decimal_places`` constraints have no JSON
+# Schema keyword (``DecimalSchema`` encodes them into a regex ``pattern`` via
+# a code path unreachable from the wrapped case). See
+# https://github.com/pydantic/pydantic/issues/11576.
+_RAW_NUMERIC_CONSTRAINT_KEYS: dict[str, str | None] = {
+    'lt': 'exclusiveMaximum',
+    'le': 'maximum',
+    'gt': 'exclusiveMinimum',
+    'ge': 'minimum',
+    'multiple_of': 'multipleOf',
+    'max_digits': None,
+    'decimal_places': None,
+}
+
+
 class GenerateJsonSchema:
     """!!! abstract "Usage Documentation"
         [Customizing the JSON Schema Generation Process](../concepts/json_schema.md#customizing-the-json-schema-generation-process)
@@ -525,6 +543,26 @@ class GenerateJsonSchema:
         # TODO: I dislike that we have to wrap these basic dict updates in callables, is there any way around this?
 
         if js_updates := metadata.get('pydantic_js_updates'):
+            # Translate raw core-schema constraint names to their JSON Schema
+            # equivalents. When a numeric constraint (lt/le/gt/ge/multiple_of)
+            # is applied to a schema already wrapped by a function-* validator
+            # (e.g. ``Annotated[int | str, BeforeValidator(...), Field(gt=0)]``),
+            # ``apply_known_metadata`` stores it under its raw core-schema name
+            # because it can't push the constraint into the inner ``int``/``float``
+            # schema directly. The normal ``GenerateJsonSchema.ValidationsMapping.numeric``
+            # mapping only runs for constraints that landed on the inner schema,
+            # so without this translation the JSON Schema would emit non-standard
+            # keys like ``{"lt": 5}``. Decimal-only keys (``max_digits``,
+            # ``decimal_places``) have no JSON Schema equivalent and are
+            # dropped: ``DecimalSchema`` encodes them into a regex ``pattern``
+            # which is unreachable from the wrapped path.
+            # See https://github.com/pydantic/pydantic/issues/11576.
+            if any(k in _RAW_NUMERIC_CONSTRAINT_KEYS for k in js_updates):
+                js_updates = {
+                    (_RAW_NUMERIC_CONSTRAINT_KEYS[k] if k in _RAW_NUMERIC_CONSTRAINT_KEYS else k): v
+                    for k, v in js_updates.items()
+                    if _RAW_NUMERIC_CONSTRAINT_KEYS.get(k, k) is not None
+                }
 
             def js_updates_handler_func(
                 schema_or_field: CoreSchemaOrField,
